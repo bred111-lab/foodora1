@@ -284,6 +284,18 @@
     font-size: 0.75rem;
     padding: 1.5rem 0;
   }
+
+  .expense-builder { margin: 0 0 0.8rem; padding: 0.8rem; background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; }
+  .expense-builder h3 { font: 700 0.78rem 'Syne', sans-serif; margin-bottom: 0.65rem; }
+  .expense-entry { display: grid; grid-template-columns: 1fr 110px; gap: 0.5rem; margin-bottom: 0.55rem; }
+  .expense-entry input { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 0.55rem 0.65rem; font: 0.8rem 'DM Mono', monospace; }
+  .btn-secondary { border: 1px solid var(--border); color: var(--text); background: #333; border-radius: 8px; padding: 0.55rem 0.7rem; font: 0.75rem 'DM Mono', monospace; cursor: pointer; }
+  .expense-draft-row { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:0.45rem 0; border-top:1px solid var(--border); font-size:0.7rem; color:var(--muted); }
+  .expense-draft-row strong { color:var(--text); font-weight:500; }
+  .net-positive { color: var(--green) !important; }
+  .net-negative { color: var(--orange) !important; }
+  .history-net { font-size:0.65rem; color:var(--green); margin-top:3px; }
+
 </style>
 </head>
 <body>
@@ -370,6 +382,27 @@
         <label>Minuty</label>
         <input type="number" id="f-minuty" placeholder="0" min="0" max="59">
       </div>
+      <div class="form-field">
+        <label>Ujeté km na rozvozu</label>
+        <input type="number" id="f-km" placeholder="0" min="0" step="0.1">
+      </div>
+      <div class="form-field">
+        <label>Cena nafty (Kč/l)</label>
+        <input type="number" id="f-fuel-price" value="43" min="0" step="0.01">
+      </div>
+      <div class="form-field">
+        <label>Spotřeba (l/100 km)</label>
+        <input type="number" id="f-consumption" value="7" min="0" step="0.1">
+      </div>
+    </div>
+    <div class="expense-builder">
+      <h3>Servis, opravy a další náklady</h3>
+      <div class="expense-entry">
+        <input id="expense-name" type="text" placeholder="Např. výměna oleje, brzdy…">
+        <input id="expense-amount" type="number" min="0" step="0.01" placeholder="Cena Kč">
+      </div>
+      <button type="button" class="btn-secondary" onclick="addExpenseDraft()">+ Přidat náklad</button>
+      <div id="expense-draft-list"></div>
     </div>
     <button class="btn-add" onclick="addMonth()">Přidat měsíc</button>
     
@@ -391,40 +424,67 @@ const DEFAULT_DATA = [
 ];
 
 let data = JSON.parse(localStorage.getItem('foodora-data') || 'null') || DEFAULT_DATA;
+let stagedExpenses = [];
 
 function save() {
-  try { localStorage.setItem('foodora-data', JSON.stringify(data)); } catch(e) {}
+  try { localStorage.setItem('foodora-data', JSON.stringify(data)); } catch(e) { alert('Data se nepodařilo uložit. Zkontroluj volné místo v prohlížeči.'); }
 }
 
-function total(d) { return d.zaklad + d.questy + d.spropitne + (d.upravy || 0); }
+function total(d) { return Number(d.zaklad||0) + Number(d.questy||0) + Number(d.spropitne||0) + Number(d.upravy||0); }
+function fuelCost(d) { return (Number(d.km)||0) * (Number(d.consumption)||7) / 100 * (Number(d.fuelPrice)||43); }
+function expenseTotal(d) { return (Array.isArray(d.expenses) ? d.expenses : []).reduce((sum,e) => sum + (Number(e.amount)||0), 0); }
+function netTotal(d) { return total(d) - fuelCost(d) - expenseTotal(d); }
 
-function fmt(n) { return n.toLocaleString('cs-CZ', {minimumFractionDigits: 0, maximumFractionDigits: 0}) + ' Kč'; }
+function fmt(n) { return Number(n||0).toLocaleString('cs-CZ', {minimumFractionDigits: 0, maximumFractionDigits: 0}) + ' Kč'; }
+
+function addExpenseDraft() {
+  const nameEl = document.getElementById('expense-name');
+  const amountEl = document.getElementById('expense-amount');
+  const name = nameEl.value.trim();
+  const amount = Number(amountEl.value);
+  if (!name || !Number.isFinite(amount) || amount <= 0) { alert('Vyplň popis nákladu a kladnou částku.'); return; }
+  stagedExpenses.push({name, amount});
+  nameEl.value = '';
+  amountEl.value = '';
+  renderDraftExpenses();
+}
+function removeExpenseDraft(index) {
+  stagedExpenses.splice(index, 1);
+  renderDraftExpenses();
+}
+function renderDraftExpenses() {
+  const el = document.getElementById('expense-draft-list');
+  if (!el) return;
+  el.innerHTML = stagedExpenses.map((e,i) => `<div class="expense-draft-row"><span>${escapeHtml(e.name)} · <strong>${fmt(e.amount)}</strong></span><button type="button" class="delete-btn" aria-label="Odebrat náklad" onclick="removeExpenseDraft(${i})">✕</button></div>`).join('');
+}
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
 
 function renderStats() {
   const grid = document.getElementById('stats-grid');
   if (!data.length) { grid.innerHTML = ''; return; }
-  const totalAll = data.reduce((s,d) => s + total(d), 0);
-  const best = data.reduce((a,b) => total(a) > total(b) ? a : b);
-  const totalHours = data.reduce((s,d) => s + d.hodiny + (d.minuty||0)/60, 0);
-  const avgHourly = totalAll / totalHours;
+  const gross = data.reduce((sum,d) => sum + total(d), 0);
+  const net = data.reduce((sum,d) => sum + netTotal(d), 0);
+  const fuel = data.reduce((sum,d) => sum + fuelCost(d), 0);
+  const service = data.reduce((sum,d) => sum + expenseTotal(d), 0);
+  const hours = data.reduce((sum,d) => sum + (Number(d.hodiny)||0) + (Number(d.minuty)||0)/60, 0);
+  const netHourly = hours > 0 ? net / hours : 0;
+  const best = data.reduce((a,b) => netTotal(a) > netTotal(b) ? a : b);
   grid.innerHTML = `
     <div class="stat-card accent">
       <div>
-        <div class="label">Celkem výdělků</div>
-        <div class="value">${fmt(totalAll)}</div>
-        <div class="sub">${data.length} ${data.length===1?'měsíc':data.length<5?'měsíce':'měsíců'}</div>
+        <div class="label">Čistý zisk celkem</div>
+        <div class="value">${fmt(net)}</div>
+        <div class="sub">Po odečtení paliva a zadaných nákladů</div>
       </div>
       <div style="font-size:2rem; opacity:0.4">🛵</div>
     </div>
-    <div class="stat-card">
-      <div class="label">Nejlepší měsíc</div>
-      <div class="value" style="font-size:1rem">${MONTHS_CS[best.month]}</div>
-      <div style="font-size:0.7rem;color:var(--muted);margin-top:2px">${fmt(total(best))}</div>
-    </div>
-    <div class="stat-card">
-      <div class="label">Prům. hod. výdělek</div>
-      <div class="value">${isFinite(avgHourly) ? Math.round(avgHourly) + ' Kč' : '—'}</div>
-    </div>
+    <div class="stat-card"><div class="label">Hrubý výdělek</div><div class="value">${fmt(gross)}</div></div>
+    <div class="stat-card"><div class="label">Náklady na palivo</div><div class="value">${fmt(fuel)}</div></div>
+    <div class="stat-card"><div class="label">Servis a ostatní</div><div class="value">${fmt(service)}</div></div>
+    <div class="stat-card"><div class="label">Čistá hodinovka</div><div class="value">${hours > 0 ? fmt(netHourly) + '/h' : '—'}</div></div>
+    <div class="stat-card"><div class="label">Nejlepší měsíc</div><div class="value" style="font-size:1rem">${MONTHS_CS[best.month]} ${best.year}</div><div style="font-size:0.7rem;color:var(--muted);margin-top:2px">${fmt(netTotal(best))} čistého</div></div>
   `;
 }
 
@@ -469,7 +529,8 @@ function renderHistory() {
     return `<div class="history-row">
       <div>
         <div class="month-name">${MONTHS_CS[d.month]} ${d.year}</div>
-        <div class="month-hours">${d.hodiny}h ${d.minuty||0}m odjeto</div>
+        <div class="month-hours">${d.hodiny}h ${d.minuty||0}m · ${Number(d.km||0).toLocaleString('cs-CZ')} km</div>
+        <div class="history-net">Čistý zisk: ${fmt(netTotal(d))}</div>
       </div>
       <div style="display:flex;align-items:center;gap:8px">
         <div class="month-total">${fmt(total(d))}</div>
@@ -482,30 +543,33 @@ function renderHistory() {
 function render() { renderStats(); renderChart(); renderHistory(); }
 
 function addMonth() {
-  const month = parseInt(document.getElementById('f-month').value);
-  const year = parseInt(document.getElementById('f-year').value);
-  const zaklad = parseFloat(document.getElementById('f-zaklad').value) || 0;
-  const questy = parseFloat(document.getElementById('f-questy').value) || 0;
-  const spropitne = parseFloat(document.getElementById('f-spropitne').value) || 0;
-  const upravy = parseFloat(document.getElementById('f-upravy').value) || 0;
-  const hodiny = parseInt(document.getElementById('f-hodiny').value) || 0;
-  const minuty = parseInt(document.getElementById('f-minuty').value) || 0;
+  const month = parseInt(document.getElementById('f-month').value, 10);
+  const year = parseInt(document.getElementById('f-year').value, 10);
+  const zaklad = Number(document.getElementById('f-zaklad').value) || 0;
+  const questy = Number(document.getElementById('f-questy').value) || 0;
+  const spropitne = Number(document.getElementById('f-spropitne').value) || 0;
+  const upravy = Number(document.getElementById('f-upravy').value) || 0;
+  const hodiny = Number(document.getElementById('f-hodiny').value) || 0;
+  const minuty = Number(document.getElementById('f-minuty').value) || 0;
+  const km = Number(document.getElementById('f-km').value) || 0;
+  const fuelPrice = Number(document.getElementById('f-fuel-price').value);
+  const consumption = Number(document.getElementById('f-consumption').value);
 
-  if (!zaklad && !questy && !spropitne) { alert('Zadej alespoň základ.'); return; }
+  if (!Number.isInteger(year) || year < 2020 || year > 2099) { alert('Zadej platný rok.'); return; }
+  if (minuty < 0 || minuty > 59 || hodiny < 0 || km < 0 || fuelPrice < 0 || consumption < 0 || !Number.isFinite(fuelPrice) || !Number.isFinite(consumption)) { alert('Zkontroluj zadané hodnoty.'); return; }
+  if (!zaklad && !questy && !spropitne && !upravy) { alert('Zadej alespoň jeden příjem.'); return; }
 
   const existing = data.findIndex(d => d.month === month && d.year === year);
-  if (existing >= 0) {
-    if (!confirm(`${MONTHS_CS[month]} ${year} již existuje. Přepsat?`)) return;
-    data[existing] = { month, year, zaklad, questy, spropitne, upravy, hodiny, minuty };
-  } else {
-    data.push({ month, year, zaklad, questy, spropitne, upravy, hodiny, minuty });
-  }
+  if (existing >= 0 && !confirm(`${MONTHS_CS[month]} ${year} již existuje. Přepsat včetně nákladů?`)) return;
+  const record = {month, year, zaklad, questy, spropitne, upravy, hodiny, minuty, km, fuelPrice, consumption, expenses: stagedExpenses.map(e => ({...e}))};
+  if (existing >= 0) data[existing] = record;
+  else data.push(record);
 
   save();
   render();
-
-  // Clear inputs
-  ['f-zaklad','f-questy','f-spropitne','f-upravy','f-hodiny','f-minuty'].forEach(id => document.getElementById(id).value = '');
+  stagedExpenses = [];
+  renderDraftExpenses();
+  ['f-zaklad','f-questy','f-spropitne','f-upravy','f-hodiny','f-minuty','f-km'].forEach(id => document.getElementById(id).value = '');
 }
 
 function deleteMonth(idx) {
@@ -515,6 +579,14 @@ function deleteMonth(idx) {
   save();
   render();
 }
+
+// Default fuel settings and backward compatibility for older records
+data.forEach(d => {
+  if (!Array.isArray(d.expenses)) d.expenses = [];
+  if (d.km == null) d.km = 0;
+  if (d.fuelPrice == null) d.fuelPrice = 43;
+  if (d.consumption == null) d.consumption = 7;
+});
 
 // Set default month/year to current
 const now = new Date();
